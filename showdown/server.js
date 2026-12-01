@@ -41,7 +41,12 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
     await db.query('INSERT INTO showdown.weeks(id,season) VALUES($1,$2) ON CONFLICT DO NOTHING', [game.week_id, game.season]);
     await db.query(`INSERT INTO showdown.games(id,week_id,home,away,home_id,away_id,start_at,home_score,away_score,status,detail,home_rank,away_rank,home_spread,line_source)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-      ON CONFLICT(id) DO UPDATE SET home_score=EXCLUDED.home_score,away_score=EXCLUDED.away_score,status=EXCLUDED.status,detail=EXCLUDED.detail,
+      ON CONFLICT(id) DO UPDATE SET
+        home=CASE WHEN EXCLUDED.home_id ~ '^[1-9][0-9]*$' AND EXCLUDED.home<>'TBD' THEN EXCLUDED.home ELSE showdown.games.home END,
+        away=CASE WHEN EXCLUDED.away_id ~ '^[1-9][0-9]*$' AND EXCLUDED.away<>'TBD' THEN EXCLUDED.away ELSE showdown.games.away END,
+        home_id=CASE WHEN EXCLUDED.home_id ~ '^[1-9][0-9]*$' AND EXCLUDED.home<>'TBD' THEN EXCLUDED.home_id ELSE showdown.games.home_id END,
+        away_id=CASE WHEN EXCLUDED.away_id ~ '^[1-9][0-9]*$' AND EXCLUDED.away<>'TBD' THEN EXCLUDED.away_id ELSE showdown.games.away_id END,
+        home_score=EXCLUDED.home_score,away_score=EXCLUDED.away_score,status=EXCLUDED.status,detail=EXCLUDED.detail,
         start_at=CASE WHEN showdown.games.status='scheduled' AND showdown.games.start_at>now() THEN EXCLUDED.start_at ELSE showdown.games.start_at END,
         home_rank=EXCLUDED.home_rank,away_rank=EXCLUDED.away_rank,
         home_spread=CASE WHEN showdown.games.home_spread IS NULL AND showdown.games.start_at>now() AND EXCLUDED.status='scheduled' THEN EXCLUDED.home_spread ELSE showdown.games.home_spread END,
@@ -60,6 +65,11 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
         events.push(...(next.events || []));
       } catch (error) { console.warn('[Showdown] Next week:', error.message); }
     }
+    // Championship weekend includes every conference title game, even if its
+    // participants were unknown when the original eight-game slate published.
+    const championshipIds = events.filter(event => (event.competitions?.[0]?.notes || [])
+      .some(note => /championship/i.test(note.headline || '') && !/national/i.test(note.headline || '')))
+      .map(event => String(event.id));
     const seen = new Set();
     for (const event of events) { const game = normalizeEvent(event, season); if (game && !seen.has(game.id)) { seen.add(game.id); await saveEvent(game); } }
     // Finish previous slates even after ESPN rolls its scoreboard forward to the next week.
@@ -78,14 +88,14 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
       await db.query('UPDATE showdown.games SET featured=true WHERE id=ANY($1::text[])', [selected.map(g => g.id)]);
       await db.query('UPDATE showdown.weeks SET published=true WHERE id=$1', [week.id]);
     }
-    // A newly mandatory team may be added after a slate was published. Add its
-    // future game without removing existing games or invalidating saved picks.
+    // Add future mandatory-team and conference championship games to published
+    // slates without removing existing games or invalidating saved picks.
     await db.query(`UPDATE showdown.games g SET featured=true
       FROM showdown.weeks w
       WHERE g.week_id=w.id AND w.published=true AND w.id >= $1
         AND g.featured=false AND g.status='scheduled' AND g.start_at>now()
-        AND (g.home_id=ANY($2::text[]) OR g.away_id=ANY($2::text[]))`,
-    [weekKey(clock()), mandatoryTeamIds]);
+        AND (g.home_id=ANY($2::text[]) OR g.away_id=ANY($2::text[]) OR g.id=ANY($3::text[]))`,
+    [weekKey(clock()), mandatoryTeamIds, championshipIds]);
     await db.query("DELETE FROM showdown.sessions WHERE expires_at<now(); DELETE FROM showdown.attempts WHERE window_start<now()-INTERVAL '1 day';");
     lastSuccess = clock().toISOString(); lastError = null;
     await db.query('UPDATE showdown.sync_state SET last_success=$1,last_error=NULL WHERE id=1', [lastSuccess]);
