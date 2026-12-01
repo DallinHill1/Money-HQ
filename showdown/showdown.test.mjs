@@ -124,6 +124,41 @@ try{
  pick('home').click();writes[2].resolve(new Response('{"error":"Try again"}',{status:503}));await new Promise(r=>setTimeout(r,1));assert.equal(pick('away').getAttribute('aria-pressed'),'true');assert.match(ui.window.document.body.textContent,/Try again/);
  ui.window.fetch=async()=>{throw Error('Connection interrupted');};await ui.window.refresh();assert.equal(ui.window.document.querySelector('#identity').textContent,again.name);assert.equal(ui.window.document.querySelector('#join'),null);
  ui.window.close();
+ // A previously published championship slate must resolve placeholders and
+ // add omitted title games without losing picks or changing frozen lines.
+ upstreamFails=false;
+ const championshipStart=new Date(Date.now()+10*86400000).toISOString();
+ const championshipWeek=weekKey(new Date(championshipStart));
+ events=Array.from({length:10},(_,i)=>{
+  const e=event(700+i,'-1','-2');e.date=championshipStart;
+  e.competitions[0].competitors.forEach(t=>t.team.displayName='TBD');return e;
+ });
+ await control.refresh(true);
+ let titles=(await req('/api/week/'+championshipWeek)).data.games;
+ assert.equal(titles.length,8);
+ const savedTitle=titles[0].id;
+ assert.equal((await req('/api/pick',{method:'PUT',body:{gameId:savedTitle,mode:'straight',team:'away'},session:bob})).status,200);
+ const frozenTitleLine=titles[0].home_spread;
+ events.forEach((e,i)=>{
+  e.competitions[0].notes=[{headline:'Conference '+i+' Championship'}];
+  e.competitions[0].competitors.forEach(t=>{
+   t.team.id=String((t.homeAway==='home'?1000:2000)+i);
+   t.team.displayName=t.homeAway+' finalist '+i;
+  });
+  e.competitions[0].odds[0].pointSpread.home.close.line='-20.5';
+ });
+ await control.refresh(true);
+ titles=(await req('/api/week/'+championshipWeek,{session:bob})).data.games;
+ assert.equal(titles.length,10);
+ assert.ok(titles.every(g=>g.home!=='TBD'&&g.away!=='TBD'&&Number(g.home_id)>0&&Number(g.away_id)>0));
+ assert.equal(titles.find(g=>g.id===savedTitle).straight,'away');
+ assert.equal(titles.find(g=>g.id===savedTitle).home_spread,frozenTitleLine);
+ events.forEach(e=>e.competitions[0].competitors.forEach(t=>{t.team.id='-1';t.team.displayName='TBD';}));
+ await control.refresh(true);
+ titles=(await req('/api/week/'+championshipWeek,{session:bob})).data.games;
+ assert.ok(titles.every(g=>g.home!=='TBD'&&g.away!=='TBD'));
+ assert.equal(titles.find(g=>g.id===savedTitle).straight,'away');
+ console.log('PASS championship refresh: all ten games, resolved names and IDs, no placeholder regression, retained picks and frozen lines.');
  console.log('PASS speed: cached reads survive stalled provider, single-request startup restores session, optimistic taps remain enabled, rapid changes save in order, failed writes roll back and connection errors preserve identity.');
  console.log('PASS signup form: late refresh preserves inputs/focus/caret, background refresh pauses, mode switches preserve drafts, failed signup keeps typed values.');
  console.log('PASS Showdown: scoring thresholds, BYU/Utah/Oregon inclusion, automatic slate, mandatory overflow, Mountain weeks, signed/missing/frozen lines, public preview, two-user isolation, CSRF, kickoff locks, live/final scores, weekly/season boards, persistent picks, outage fallback, source protection and rate limits.');
