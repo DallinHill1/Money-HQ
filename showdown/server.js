@@ -25,6 +25,14 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
   const cookieOptions = { path: '/showdown', httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV !== 'test' };
   async function ready() {
     if (!initialization) initialization = db.query(schema).then(async () => {
+      // Repair the reversed Big Ten title line saved before Dec 3, 2026.
+      // ESPN/DraftKings now confirms IU -14, UCLA +14. Keep this independent
+      // of provider availability and preserve every pick and other frozen line.
+      await db.query(`UPDATE showdown.games SET home_spread=-14,
+        line_source='ESPN / DraftKings (corrected 2026-12-03)',updated_at=now()
+        WHERE id='401869534' AND week_id='2026-11-30'
+          AND home_id='84' AND away_id='26' AND home_spread=13.5
+          AND status='scheduled' AND start_at>$1`, [clock().toISOString()]);
       const saved = (await db.query('SELECT last_success,last_error FROM showdown.sync_state WHERE id=1')).rows[0];
       lastSuccess = saved?.last_success || null; lastError = saved?.last_error || null;
       lastAttempt = lastSuccess ? new Date(lastSuccess).getTime() : 0;
