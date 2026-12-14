@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS showdown.weeks(id TEXT PRIMARY KEY,season INT NOT NUL
 CREATE TABLE IF NOT EXISTS showdown.games(id TEXT PRIMARY KEY,week_id TEXT NOT NULL REFERENCES showdown.weeks(id),home TEXT NOT NULL,away TEXT NOT NULL,home_id TEXT NOT NULL,away_id TEXT NOT NULL,start_at TIMESTAMPTZ NOT NULL,home_score INT,away_score INT,status TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '',home_rank INT,away_rank INT,home_spread NUMERIC(6,1),line_source TEXT,featured BOOLEAN NOT NULL DEFAULT false,updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS showdown.picks(member_id BIGINT NOT NULL REFERENCES showdown.members(id),game_id TEXT NOT NULL REFERENCES showdown.games(id),mode TEXT NOT NULL CHECK(mode IN ('straight','spread')),team TEXT NOT NULL CHECK(team IN ('home','away')),created_at TIMESTAMPTZ NOT NULL DEFAULT now(),PRIMARY KEY(member_id,game_id,mode));
 CREATE TABLE IF NOT EXISTS showdown.sync_state(id INT PRIMARY KEY CHECK(id=1),last_success TIMESTAMPTZ,last_error TEXT);
+ALTER TABLE showdown.games ADD COLUMN IF NOT EXISTS event_name TEXT NOT NULL DEFAULT '';
 INSERT INTO showdown.sync_state(id) VALUES(1) ON CONFLICT DO NOTHING;
 CREATE INDEX IF NOT EXISTS showdown_week_games ON showdown.games(week_id);
 CREATE INDEX IF NOT EXISTS showdown_pick_games ON showdown.picks(game_id);
@@ -61,9 +62,11 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
   async function saveEvent(game) {
     if (!game) return;
     await db.query('INSERT INTO showdown.weeks(id,season) VALUES($1,$2) ON CONFLICT DO NOTHING', [game.week_id, game.season]);
-    await db.query(`INSERT INTO showdown.games(id,week_id,home,away,home_id,away_id,start_at,home_score,away_score,status,detail,home_rank,away_rank,home_spread,line_source)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+    await db.query(`INSERT INTO showdown.games(id,week_id,home,away,home_id,away_id,start_at,home_score,away_score,status,detail,home_rank,away_rank,home_spread,line_source,event_name)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
       ON CONFLICT(id) DO UPDATE SET
+        week_id=CASE WHEN EXCLUDED.week_id LIKE 'bowl-%' THEN EXCLUDED.week_id ELSE showdown.games.week_id END,
+        event_name=CASE WHEN EXCLUDED.event_name<>'' THEN EXCLUDED.event_name ELSE showdown.games.event_name END,
         home=CASE WHEN EXCLUDED.home_id ~ '^[1-9][0-9]*$' AND EXCLUDED.home<>'TBD' THEN EXCLUDED.home ELSE showdown.games.home END,
         away=CASE WHEN EXCLUDED.away_id ~ '^[1-9][0-9]*$' AND EXCLUDED.away<>'TBD' THEN EXCLUDED.away ELSE showdown.games.away END,
         home_id=CASE WHEN EXCLUDED.home_id ~ '^[1-9][0-9]*$' AND EXCLUDED.home<>'TBD' THEN EXCLUDED.home_id ELSE showdown.games.home_id END,
@@ -76,7 +79,7 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
       WHERE NOT (showdown.games.status='final' AND
         (EXCLUDED.status<>'final' OR EXCLUDED.home_score IS NULL OR EXCLUDED.away_score IS NULL))
         AND NOT (showdown.games.status='live' AND EXCLUDED.status='scheduled')`,
-    [game.id,game.week_id,game.home,game.away,game.home_id,game.away_id,game.start_at,game.home_score,game.away_score,game.status,game.detail,game.home_rank,game.away_rank,game.home_spread,game.line_source]);
+    [game.id,game.week_id,game.home,game.away,game.home_id,game.away_id,game.start_at,game.home_score,game.away_score,game.status,game.detail,game.home_rank,game.away_rank,game.home_spread,game.line_source,game.event_name || '']);
   }
   async function sync() {
     await ready();
@@ -86,7 +89,12 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
     catch (error) { errors.push(error.message); }
     const events = [...data.events], seen = new Set();
     const season = Number(data.season?.year || seasonYear(clock()));
-    if (data.week?.number && data.season?.type && data.week.number < 16) {
+    if (Number(data.season?.type) === 3) {
+      try {
+        const bowls = await footballData('scoreboard', `limit=500&groups=80&seasontype=3&year=${season}`);
+        events.push(...bowls.events);
+      } catch (error) { console.warn('[Showdown] Bowl schedule:', error.message); }
+    } else if (data.week?.number && data.season?.type && data.week.number < 16) {
       try {
         const next = await footballData('scoreboard', `limit=500&groups=80&week=${Number(data.week.number)+1}&seasontype=${Number(data.season.type)}&year=${season}`);
         events.push(...(next.events || []));
@@ -94,12 +102,12 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
     }
     // Recover saved slates independently of the current scoreboard. A failure
     // there must never stop last weekend's games from becoming final.
-    const unfinished = (await db.query(`SELECT id,week_id FROM showdown.games
+    const unfinished = (await db.query(`SELECT id,week_id,start_at FROM showdown.games
       WHERE featured=true AND (status IN ('scheduled','live') OR (status='final' AND (home_score IS NULL OR away_score IS NULL)))
         AND start_at< $1 ORDER BY start_at LIMIT 64`, [clock().toISOString()])).rows;
     const currentIds = new Set(events.map(event => String(event.id)));
     const missing = unfinished.filter(game => !currentIds.has(game.id));
-    for (const week of new Set(missing.map(game => game.week_id))) {
+    for (const week of new Set(missing.map(game => weekKey(new Date(game.start_at))))) {
       const end = new Date(week+'T12:00:00Z'); end.setUTCDate(end.getUTCDate()+7);
       const dates = week.replaceAll('-','')+'-'+end.toISOString().slice(0,10).replaceAll('-','');
       try { const saved = await footballData('scoreboard', `limit=500&groups=80&dates=${dates}`); events.push(...saved.events); }
@@ -124,7 +132,7 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
     const weeks = (await db.query("SELECT id FROM showdown.weeks WHERE published=false AND id >= $1 ORDER BY id", [weekKey(clock())])).rows;
     for (const week of weeks) {
       const games = (await db.query('SELECT * FROM showdown.games WHERE week_id=$1', [week.id])).rows;
-      const selected = selectSlate(games, clock().getTime());
+      const selected = week.id.startsWith('bowl-') ? games : selectSlate(games, clock().getTime());
       if (!selected.length) continue;
       // Publish a complete slate once, so already-saved picks can never disappear as rankings change.
       await db.query('UPDATE showdown.games SET featured=true WHERE id=ANY($1::text[])', [selected.map(g => g.id)]);
@@ -138,6 +146,9 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
         AND g.featured=false AND g.status='scheduled' AND g.start_at>now()
         AND (g.home_id=ANY($2::text[]) OR g.away_id=ANY($2::text[]) OR g.id=ANY($3::text[]))`,
     [weekKey(clock()), mandatoryTeamIds, championshipIds]);
+    // Include every bowl and every CFP round, including games whose teams
+    // have not qualified yet. Game IDs and pick rows remain unchanged.
+    await db.query("UPDATE showdown.games SET featured=true WHERE week_id=$1", ['bowl-'+season]);
     await db.query("DELETE FROM showdown.sessions WHERE expires_at<now(); DELETE FROM showdown.attempts WHERE window_start<now()-INTERVAL '1 day';");
     if (errors.length) throw Error(errors.join('; '));
     lastSuccess = clock().toISOString(); lastError = null;
@@ -215,8 +226,18 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
     res.status(status.last_success?200:503).json({ok:!!status.last_success,season,source:'ESPN',apiKeyRequired:false,lastSync:status.last_success,error:status.last_error,featuredGames:count});
   }));
   router.get('/api/weeks',route(async(req,res)=>{
-    queueRefresh();const r=await db.query('SELECT id,published,season FROM showdown.weeks WHERE published=true AND season=$1 ORDER BY id DESC',[seasonYear(clock())]);res.json({weeks:r.rows,currentWeek:weekKey(clock()),season:seasonYear(clock()),lastSync:lastSuccess,error:lastError});
+    queueRefresh();const season=seasonYear(clock());const weeks=await readWeeks(season);res.json({weeks,currentWeek:weekKey(clock()),season,lastSync:lastSuccess,error:lastError});
   }));
+  async function readWeeks(season) {
+    const weeks=(await db.query(`SELECT w.id,w.published,w.season FROM showdown.weeks w
+      WHERE w.published=true AND w.season=$1
+        AND EXISTS(SELECT 1 FROM showdown.games g WHERE g.week_id=w.id AND g.featured=true)
+      ORDER BY w.id DESC`,[season])).rows;
+    const first=(await db.query("SELECT MIN(start_at) AS start FROM showdown.games WHERE week_id=$1",['bowl-'+season])).rows[0]?.start;
+    const cutoff=first ? weekKey(new Date(first)) : null;
+    return weeks.filter(w=>w.id.startsWith('bowl-') || !cutoff || w.id<cutoff)
+      .map(w=>({...w,label:w.id.startsWith('bowl-')?'Bowl Season':null}));
+  }
   async function readWeek(id, member) {
     const week=(await db.query('SELECT * FROM showdown.weeks WHERE id=$1 AND published=true',[id])).rows[0];
     if(!week)return null;
@@ -231,9 +252,9 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
   router.get('/api/bootstrap',route(async(req,res)=>{
     queueRefresh();
     const season=seasonYear(clock()),currentWeek=weekKey(clock());
-    const weeks=(await db.query('SELECT id,published,season FROM showdown.weeks WHERE published=true AND season=$1 ORDER BY id DESC',[season])).rows;
+    const weeks=await readWeeks(season);
     const requested=typeof req.query.week==='string'?req.query.week:null;
-    const selected=weeks.find(w=>w.id===requested)||weeks.find(w=>w.id===currentWeek)||weeks.find(w=>w.id>currentWeek)||weeks[0];
+    const selected=weeks.find(w=>w.id===requested)||weeks.find(w=>w.id==='bowl-'+season)||weeks.find(w=>w.id===currentWeek)||weeks.find(w=>w.id>currentWeek)||weeks[0];
     const [data,rows]=await Promise.all([selected?readWeek(selected.id,req.member):null,readStandings()]);
     res.json({me:req.member?{id:req.member.id,name:req.member.name,csrfToken:req.member.csrf}:null,weeks,season,currentWeek,week:selected?.id||null,data,board:standings(rows),weekly:standings(rows.filter(r=>r.week_id===selected?.id)),lastSync:lastSuccess,error:lastError,serverNow:clock().toISOString()});
   }));
@@ -247,6 +268,8 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
     // The database rechecks kickoff within the same atomic write; client clocks never decide eligibility.
     const r=await db.query(`INSERT INTO showdown.picks(member_id,game_id,mode,team)
       SELECT $1,g.id,$3,$4 FROM showdown.games g JOIN showdown.weeks w ON w.id=g.week_id WHERE g.id=$2 AND g.featured=true AND w.published=true AND g.start_at>clock_timestamp() AND g.status='scheduled'
+        AND (g.week_id NOT LIKE 'bowl-%' OR
+          (g.home_id ~ '^[1-9][0-9]*$' AND g.away_id ~ '^[1-9][0-9]*$' AND g.home<>'TBD' AND g.away<>'TBD'))
       ON CONFLICT(member_id,game_id,mode) DO UPDATE SET team=EXCLUDED.team,created_at=now()
       WHERE EXISTS(SELECT 1 FROM showdown.games g WHERE g.id=$2 AND g.start_at>clock_timestamp() AND g.status='scheduled') RETURNING game_id`,[req.member.id,gameId,mode,team]);
     if(!r.rows.length)return res.status(409).json({error:'This pick is locked or unavailable.'});

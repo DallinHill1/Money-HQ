@@ -9,3 +9,5 @@ body.modal-open{overflow:hidden}
 #modal label[hidden]{display:none}
 .logo{background:transparent;flex-shrink:0}.logo img{display:block;width:100%;height:100%}
 @media(max-width:790px){#modal{inset:12px 0 auto;max-height:calc(100dvh - 24px)}}
+
+.event-name{margin:0 0 12px;color:#c5ed53;font-weight:800;font-size:12px;line-height:1.5}.game-bottom{flex-wrap:wrap}

@@ -6,6 +6,12 @@ export function weekKey(date = new Date()) {
   return d.toISOString().slice(0, 10);
 }
 export function seasonYear(date = new Date()) { return date.getUTCFullYear() - (date.getUTCMonth() < 2 ? 1 : 0); }
+export function bowlEvent(event) {
+  const comp = event.competitions?.[0];
+  const label = (comp?.notes || []).map(note=>note.headline || '').join(' ');
+  return ['42','40','35'].includes(String(comp?.type?.id)) ||
+    /\b(bowl|college football playoff|CFP)\b/i.test(label) && !/\bFCS\b/i.test(label);
+}
 export function grade(game, mode, team) {
   if (['canceled', 'postponed'].includes(game.status)) return { result: 'void', points: 0 };
   if (game.status !== 'final' || game.home_score == null || game.away_score == null) return { result: 'pending', points: 0 };
@@ -31,7 +37,8 @@ export function normalizeEvent(event, fallbackSeason) {
   const raw = number(odds?.spread);
   const spread = explicit ?? (raw === null ? null : odds?.homeTeamOdds?.favorite ? -Math.abs(raw) : odds?.homeTeamOdds?.underdog ? Math.abs(raw) : raw === 0 ? 0 : null);
   const score = t => typeof t.score === 'object' ? number(t.score?.value) : number(t.score);
-  return { id: String(event.id), week_id: weekKey(start), season: Number(event.season?.year || fallbackSeason), home: home.team.displayName, away: away.team.displayName,
+  const season = Number(event.season?.year || fallbackSeason);
+  return { id: String(event.id), week_id: bowlEvent(event) ? 'bowl-'+season : weekKey(start), season, event_name: String(comp.notes?.[0]?.headline || ''), home: home.team.displayName, away: away.team.displayName,
     home_id: String(home.team.id), away_id: String(away.team.id), start_at: start.toISOString(), home_score: status === 'scheduled' ? null : score(home), away_score: status === 'scheduled' ? null : score(away),
     status, detail: String(type.shortDetail || type.detail || ''), home_rank: rank(home), away_rank: rank(away), home_spread: spread, line_source: spread === null ? null : `ESPN / ${odds?.provider?.name || 'consensus'}` };
 }
