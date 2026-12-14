@@ -132,6 +132,6 @@ function showAccount(action='login'){
 }
 logout.onclick=async()=>{if(state.session!=='ready'){refresh();return;}if(!state.me){showAccount('login');return;}try{await api('/logout',{method:'POST',body:'{}'});state.me=null;refreshSequence++;state.message='You’re signed out.';render();await refresh();}catch(e){state.message=e.message;render();}};
 async function start(){render();await refresh();}
-start();setInterval(()=>{if(!document.hidden&&!pendingPicks.size&&!modalOpen())refresh();},60000);
+start();setInterval(()=>{if(!document.hidden&&!pendingPicks.size&&!modalOpen())refresh();},15000);
 setInterval(()=>{if((state.data?.games||[]).some(g=>!g.locked&&new Date(g.start_at).getTime()<=now())){state.data.games.forEach(g=>{if(new Date(g.start_at).getTime()<=now())g.locked=true;});if(!state.busy)render();}},1000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!pendingPicks.size&&!modalOpen())refresh();});

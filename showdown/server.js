@@ -18,9 +18,9 @@ INSERT INTO showdown.sync_state(id) VALUES(1) ON CONFLICT DO NOTHING;
 CREATE INDEX IF NOT EXISTS showdown_week_games ON showdown.games(week_id);
 CREATE INDEX IF NOT EXISTS showdown_pick_games ON showdown.picks(game_id);
 `;
-export function installShowdown(app, db, { fetcher = fetch, clock = () => new Date() } = {}) {
+export function installShowdown(app, db, { fetcher = fetch, clock = () => new Date(), background = process.env.NODE_ENV !== 'test' } = {}) {
   const router = express.Router();
-  let initialization, syncing, lastAttempt = 0, lastSuccess = null, lastError = null, hashing = 0;
+  let initialization, syncing, lastAttempt = -Infinity, lastSuccess = null, lastError = null, hashing = 0;
   const cookieName = process.env.NODE_ENV === 'test' ? 'showdown_session' : '__Secure-showdown_session';
   const cookieOptions = { path: '/showdown', httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV !== 'test' };
   async function ready() {
@@ -35,14 +35,28 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
           AND status='scheduled' AND start_at>$1`, [clock().toISOString()]);
       const saved = (await db.query('SELECT last_success,last_error FROM showdown.sync_state WHERE id=1')).rows[0];
       lastSuccess = saved?.last_success || null; lastError = saved?.last_error || null;
-      lastAttempt = lastSuccess ? new Date(lastSuccess).getTime() : 0;
     }).catch(error => { initialization = null; throw error; });
     await initialization;
   }
   async function getJson(url) {
-    const r = await fetcher(url, { signal: AbortSignal.timeout(15000), headers: { Accept: 'application/json' } });
+    const r = await fetcher(url, { signal: AbortSignal.timeout(6000), headers: { Accept: 'application/json' } });
     if (!r.ok) throw new Error(`Football data provider returned ${r.status}`);
     return r.json();
+  }
+  async function footballData(kind, query = '') {
+    const urls = ['site.api.espn.com', 'site.web.api.espn.com'].map(host =>
+      `https://${host}/apis/site/v2/sports/football/college-football/${kind}?${query}`);
+    if (kind === 'scoreboard') urls.push(`https://cdn.espn.com/core/college-football/scoreboard?xhr=1&${query}`);
+    const errors = [];
+    for (const url of urls) {
+      try {
+        const response = await getJson(url);
+        const data = response.content?.sbData || response;
+        if (kind === 'scoreboard' ? !Array.isArray(data.events) : !data.header?.competitions?.length) throw Error('Football provider response is missing games');
+        return data;
+      } catch (error) { errors.push(`${new URL(url).host}: ${error.message}`); }
+    }
+    throw Error(errors.join('; '));
   }
   async function saveEvent(game) {
     if (!game) return;
@@ -58,35 +72,55 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
         start_at=CASE WHEN showdown.games.status='scheduled' AND showdown.games.start_at>now() THEN EXCLUDED.start_at ELSE showdown.games.start_at END,
         home_rank=EXCLUDED.home_rank,away_rank=EXCLUDED.away_rank,
         home_spread=CASE WHEN showdown.games.home_spread IS NULL AND showdown.games.start_at>now() AND EXCLUDED.status='scheduled' THEN EXCLUDED.home_spread ELSE showdown.games.home_spread END,
-        line_source=COALESCE(showdown.games.line_source,EXCLUDED.line_source),updated_at=now()`,
+        line_source=COALESCE(showdown.games.line_source,EXCLUDED.line_source),updated_at=now()
+      WHERE NOT (showdown.games.status='final' AND
+        (EXCLUDED.status<>'final' OR EXCLUDED.home_score IS NULL OR EXCLUDED.away_score IS NULL))
+        AND NOT (showdown.games.status='live' AND EXCLUDED.status='scheduled')`,
     [game.id,game.week_id,game.home,game.away,game.home_id,game.away_id,game.start_at,game.home_score,game.away_score,game.status,game.detail,game.home_rank,game.away_rank,game.home_spread,game.line_source]);
   }
   async function sync() {
     await ready();
-    const data = await getJson('https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?limit=500&groups=80');
-    if (!Array.isArray(data.events)) throw new Error('Football provider response is missing games');
-    const events = [...data.events];
+    const errors = [];
+    let data = {events: []};
+    try { data = await footballData('scoreboard', 'limit=500&groups=80'); }
+    catch (error) { errors.push(error.message); }
+    const events = [...data.events], seen = new Set();
     const season = Number(data.season?.year || seasonYear(clock()));
     if (data.week?.number && data.season?.type && data.week.number < 16) {
       try {
-        const next = await getJson(`https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?limit=500&groups=80&week=${Number(data.week.number)+1}&seasontype=${Number(data.season.type)}&year=${season}`);
+        const next = await footballData('scoreboard', `limit=500&groups=80&week=${Number(data.week.number)+1}&seasontype=${Number(data.season.type)}&year=${season}`);
         events.push(...(next.events || []));
       } catch (error) { console.warn('[Showdown] Next week:', error.message); }
+    }
+    // Recover saved slates independently of the current scoreboard. A failure
+    // there must never stop last weekend's games from becoming final.
+    const unfinished = (await db.query(`SELECT id,week_id FROM showdown.games
+      WHERE featured=true AND (status IN ('scheduled','live') OR (status='final' AND (home_score IS NULL OR away_score IS NULL)))
+        AND start_at< $1 ORDER BY start_at LIMIT 64`, [clock().toISOString()])).rows;
+    const currentIds = new Set(events.map(event => String(event.id)));
+    const missing = unfinished.filter(game => !currentIds.has(game.id));
+    for (const week of new Set(missing.map(game => game.week_id))) {
+      const end = new Date(week+'T12:00:00Z'); end.setUTCDate(end.getUTCDate()+7);
+      const dates = week.replaceAll('-','')+'-'+end.toISOString().slice(0,10).replaceAll('-','');
+      try { const saved = await footballData('scoreboard', `limit=500&groups=80&dates=${dates}`); events.push(...saved.events); }
+      catch (error) { console.warn('[Showdown] Saved week:', error.message); }
     }
     // Championship weekend includes every conference title game, even if its
     // participants were unknown when the original eight-game slate published.
     const championshipIds = events.filter(event => (event.competitions?.[0]?.notes || [])
       .some(note => /championship/i.test(note.headline || '') && !/national/i.test(note.headline || '')))
       .map(event => String(event.id));
-    const seen = new Set();
     for (const event of events) { const game = normalizeEvent(event, season); if (game && !seen.has(game.id)) { seen.add(game.id); await saveEvent(game); } }
-    // Finish previous slates even after ESPN rolls its scoreboard forward to the next week.
-    const unfinished = (await db.query(`SELECT id FROM showdown.games WHERE featured=true AND status IN ('scheduled','live') AND start_at<now() AND start_at>now()-INTERVAL '30 days' ORDER BY start_at LIMIT 24`)).rows;
-    for (const game of unfinished.filter(g => !seen.has(g.id))) {
-      try { const summary = await getJson(`https://site.api.espn.com/apis/site/v2/sports/football/college-football/summary?event=${game.id}`);
-        const event = summary.header; if (event) await saveEvent(normalizeEvent({ ...event, date: event.competitions?.[0]?.date, status: event.competitions?.[0]?.status }, season));
-      } catch (error) { console.warn('[Showdown] Final score:', error.message); }
-    }
+    const summaries = unfinished.filter(g => !seen.has(g.id));
+    for (let i=0; i<summaries.length; i+=4) await Promise.all(summaries.slice(i,i+4).map(async game => {
+      try {
+        const summary = await footballData('summary', `event=${game.id}`);
+        const event = summary.header;
+        const normalized = normalizeEvent({ ...event, id: game.id, date: event.competitions?.[0]?.date, status: event.competitions?.[0]?.status }, season);
+        if (!normalized) throw Error(`Invalid final score for ${game.id}`);
+        await saveEvent(normalized);
+      } catch (error) { errors.push(`Game ${game.id}: ${error.message}`); }
+    }));
     const weeks = (await db.query("SELECT id FROM showdown.weeks WHERE published=false AND id >= $1 ORDER BY id", [weekKey(clock())])).rows;
     for (const week of weeks) {
       const games = (await db.query('SELECT * FROM showdown.games WHERE week_id=$1', [week.id])).rows;
@@ -105,12 +139,13 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
         AND (g.home_id=ANY($2::text[]) OR g.away_id=ANY($2::text[]) OR g.id=ANY($3::text[]))`,
     [weekKey(clock()), mandatoryTeamIds, championshipIds]);
     await db.query("DELETE FROM showdown.sessions WHERE expires_at<now(); DELETE FROM showdown.attempts WHERE window_start<now()-INTERVAL '1 day';");
+    if (errors.length) throw Error(errors.join('; '));
     lastSuccess = clock().toISOString(); lastError = null;
     await db.query('UPDATE showdown.sync_state SET last_success=$1,last_error=NULL WHERE id=1', [lastSuccess]);
   }
   async function refresh(force = false) {
     if (syncing) return syncing;
-    if (!force && clock().getTime() - lastAttempt < 60000) return;
+    if (!force && clock().getTime() - lastAttempt < 15000) return;
     lastAttempt = clock().getTime();
     syncing = sync().catch(async error => {
       lastError = error.message; console.warn('[Showdown] Refresh:', error.message);
@@ -218,6 +253,7 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
     res.json({ok:true});
   }));
   router.get('/api/leaderboard',route(async(req,res)=>{
+    queueRefresh();
     const week=typeof req.query.week==='string'?req.query.week:null;
     const rows=await readStandings(week);
     res.json(standings(rows));
@@ -238,5 +274,8 @@ export function installShowdown(app, db, { fetcher = fetch, clock = () => new Da
     res.status(error.status||503).json({error:'Saturday Showdown is temporarily unavailable. Try again shortly.'});
   });
   app.use('/showdown',router);
-  return {ready,refresh};
+  const timer = background ? setInterval(queueRefresh, 15000) : null;
+  timer?.unref();
+  if (background) queueRefresh();
+  return {ready,refresh,stop:()=>clearInterval(timer)};
 }

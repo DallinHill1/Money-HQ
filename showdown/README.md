@@ -15,7 +15,9 @@ Runs inside the existing Node service to fit the account's Railway Free resource
 
 ## Refresh and costs
 
-Each active browser refreshes every minute, and API refreshes are coalesced to at most once per minute. No always-on football poller is added to the sleeping Railway process. The `showdown-sync.yml` GitHub workflow calls the public status endpoint daily during August–January and every fifteen minutes on Saturdays into Sunday morning UTC to finish games even with no viewer. Previous unfinished slates are checked after ESPN rolls to the next week. GitHub schedule timings are best-effort, and GitHub can disable scheduled workflows after prolonged repository inactivity. Manual workflow dispatch is supported.
+Active browsers and the running server refresh every fifteen seconds. Concurrent refreshes share one operation; saved pages and pick writes do not wait for the football provider. The updater tries ESPN's site API, web API, and CDN scoreboard in order, with six-second request timeouts. Saved unfinished slates are recovered by date and individual game summaries independently of the current scoreboard, including older games and incomplete finals. Final results cannot regress to scheduled/live or lose their scores. Standings are computed from saved results on every read, so retries cannot duplicate points. Failed game recovery keeps the delayed-data notice visible.
+
+The `showdown-sync.yml` GitHub workflow calls the public status endpoint daily during August–January and every fifteen minutes on Saturdays into Sunday morning UTC, including when the Railway service has slept. GitHub schedule timings are best-effort, and GitHub can disable scheduled workflows after prolonged repository inactivity. Manual workflow dispatch is supported.
 
 Railway Free currently provides a small shared monthly usage credit. Additional visitors and refreshes consume it; sharing an existing service does not provide unlimited free hosting. Services can pause if the account runs out of credit. No plan or billing changes are made by this integration.
 

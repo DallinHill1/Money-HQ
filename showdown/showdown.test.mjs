@@ -93,7 +93,7 @@ try{
  const originalRoot=doc.querySelector('#app').firstElementChild;
  await dom.window.refresh();assert.equal(doc.querySelector('#app').firstElementChild,originalRoot);assert.equal(doc.querySelector('[name=name]'),nameInput);assert.equal(nameInput.selectionStart,4);assert.equal(doc.activeElement,nameInput);
  Object.defineProperty(doc,'hidden',{value:false,configurable:true});const before=browserRequests;
- doc.dispatchEvent(new dom.window.Event('visibilitychange'));intervals.find(i=>i.ms===60000).fn();assert.equal(browserRequests,before);
+ doc.dispatchEvent(new dom.window.Event('visibilitychange'));intervals.find(i=>i.ms===15000).fn();assert.equal(browserRequests,before);
  doc.querySelector('#switch').click();assert.equal(doc.querySelector('[name=email]'),emailInput);assert.equal(emailInput.value,'typing@example.test');assert.equal(nameInput.disabled,true);
  doc.querySelector('#switch').click();assert.equal(doc.querySelector('[name=name]'),nameInput);assert.equal(nameInput.value,'Typing Test');assert.equal(passwordInput.value,'Never-submit-123');assert.equal(nameInput.disabled,false);
  let sent;const originalFetch=dom.window.fetch;dom.window.fetch=async(path,options)=>{if(path.endsWith('/account')){sent=JSON.parse(options.body);return new Response(JSON.stringify({error:'Test sign-up error'}),{status:409});}return originalFetch(path,options);};
