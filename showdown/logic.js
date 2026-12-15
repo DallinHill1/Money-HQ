@@ -31,15 +31,21 @@ export function normalizeEvent(event, fallbackSeason) {
   const type = event.status?.type || comp.status?.type || {};
   const status = /cancel/i.test(type.name) ? 'canceled' : /postpon/i.test(type.name) ? 'postponed' : type.completed ? 'final' : type.state === 'in' ? 'live' : 'scheduled';
   const rank = t => Number(t.curatedRank?.current) > 0 && Number(t.curatedRank.current) <= 25 ? Number(t.curatedRank.current) : null;
-  const odds = comp.odds?.find(o => o.provider?.name === 'DraftKings') || comp.odds?.[0];
+  const odds = comp.odds?.find(o => /^draft\s*kings$/i.test(o.provider?.name || '')) || comp.odds?.[0];
   // pointSpread.home is signed for the home team; do not infer direction from the headline favorite.
-  const explicit = number(odds?.pointSpread?.home?.close?.line ?? odds?.pointSpread?.home?.current?.line);
+  const explicit = number(odds?.pointSpread?.home?.current?.line) ?? number(odds?.pointSpread?.home?.close?.line);
   const raw = number(odds?.spread);
   const spread = explicit ?? (raw === null ? null : odds?.homeTeamOdds?.favorite ? -Math.abs(raw) : odds?.homeTeamOdds?.underdog ? Math.abs(raw) : raw === 0 ? 0 : null);
   const score = t => typeof t.score === 'object' ? number(t.score?.value) : number(t.score);
+  const record = t => {
+    const records = Array.isArray(t.records) ? t.records : Array.isArray(t.record) ? t.record : [];
+    const overall = records.find(r=>r.type==='total' || /^overall$/i.test(r.name || r.abbreviation || ''));
+    const value = overall?.summary || overall?.displayValue || (typeof t.record==='string' ? t.record : '');
+    return /^\d+[-–]\d+(?:[-–]\d+)?$/.test(value) ? value.replaceAll('–','-') : null;
+  };
   const season = Number(event.season?.year || fallbackSeason);
   return { id: String(event.id), week_id: bowlEvent(event) ? 'bowl-'+season : weekKey(start), season, event_name: String(comp.notes?.[0]?.headline || ''), home: home.team.displayName, away: away.team.displayName,
-    home_id: String(home.team.id), away_id: String(away.team.id), start_at: start.toISOString(), home_score: status === 'scheduled' ? null : score(home), away_score: status === 'scheduled' ? null : score(away),
+    home_id: String(home.team.id), away_id: String(away.team.id), home_record: record(home), away_record: record(away), start_at: start.toISOString(), home_score: status === 'scheduled' ? null : score(home), away_score: status === 'scheduled' ? null : score(away),
     status, detail: String(type.shortDetail || type.detail || ''), home_rank: rank(home), away_rank: rank(away), home_spread: spread, line_source: spread === null ? null : `ESPN / ${odds?.provider?.name || 'consensus'}` };
 }
 export const mandatoryTeamIds = ['252', '254', '2483'];

@@ -9,8 +9,8 @@ process.env.NODE_ENV='test';
 const season=seasonYear(),bowlId='bowl-'+season,start=new Date(Date.now()+3*86400000);
 const fixture=(id,days=0)=>({id:String(id),date:new Date(start.getTime()+days*86400000).toISOString(),season:{year:season,type:2},
   status:{type:{state:'pre',completed:false}},competitions:[{type:{id:'1'},notes:[],competitors:[
-    {homeAway:'home',team:{id:'252',displayName:'BYU'},score:'0'},
-    {homeAway:'away',team:{id:'254',displayName:'Utah'},score:'0'}],
+    {homeAway:'home',team:{id:'252',displayName:'BYU'},score:'0',records:[{type:'homerecord',summary:'7-0'},{type:'total',summary:'10-2'}]},
+    {homeAway:'away',team:{id:'254',displayName:'Utah'},score:'0',records:[{name:'overall',summary:'11-2'}]}],
     odds:[{spread:5.5,homeTeamOdds:{underdog:true}}]}]});
 let events=[fixture(8001)];
 const db=new PGlite();const pool={query:async(s,a)=>!a&&s.includes(';')?(await db.exec(s),{rows:[]}):db.query(s,a)};
@@ -28,8 +28,8 @@ try {
   for(const mode of ['straight','spread'])assert.equal((await req('pick','PUT',{gameId:'8001',mode,team:'home'})).status,200);
   const historicalWeek=weekKey(new Date(Date.now()-14*86400000));
   await db.query('INSERT INTO showdown.weeks(id,season,published) VALUES($1,$2,true)',[historicalWeek,season]);
-  await db.query(`INSERT INTO showdown.games(id,week_id,home,away,home_id,away_id,start_at,status,home_score,away_score,featured)
-    VALUES('7999',$1,'BYU','Utah','252','254',now()-INTERVAL '14 days','final',28,21,true)`,[historicalWeek]);
+  await db.query(`INSERT INTO showdown.games(id,week_id,home,away,home_id,away_id,start_at,status,home_score,away_score,featured,home_record,away_record)
+    VALUES('7999',$1,'BYU','Utah','252','254',now()-INTERVAL '14 days','final',28,21,true,'10-2','11-2')`,[historicalWeek]);
   await db.query("INSERT INTO showdown.picks(member_id,game_id,mode,team) VALUES($1,'7999','straight','home')",[session.id]);
   events=Array.from({length:12},(_,i)=>fixture(8001+i,i*2));
   for(const e of events){e.season.type=3;e.competitions[0].type={id:'42'};e.competitions[0].notes=[{headline:'Bowl '+e.id}];}
@@ -50,6 +50,13 @@ try {
   assert.equal((await req('week/'+historicalWeek)).data.games[0].straight,'home');
   const migrated=boot.data.games.find(g=>g.id==='8001');
   assert.equal(migrated.straight,'home');assert.equal(migrated.spread,'home');assert.equal(migrated.home_spread,5.5);
+  assert.equal(migrated.display_home_spread,20.5,'Visible spreads update without changing frozen bonus lines');
+  assert.equal(migrated.home_record,'10-2');assert.equal(migrated.away_record,'11-2');
+  events[0].competitions[0].competitors.forEach(c=>delete c.records);
+  events[0].competitions[0].odds=[];
+  await control.refresh(true);
+  const preserved=(await req('bootstrap')).data.data.games.find(g=>g.id==='8001');
+  assert.equal(preserved.home_record,'10-2');assert.equal(preserved.away_record,'11-2');assert.equal(preserved.display_home_spread,20.5);
   assert.equal(boot.weekly.straight[0].submitted,1,'Saved picks move to Bowl Season standings');
   assert.equal((await req('pick','PUT',{gameId:'8090',mode:'straight',team:'home'})).status,409,'TBD matchups cannot accept picks');
   events.find(e=>e.id==='8090').competitions[0].competitors.forEach((c,i)=>c.team={id:String(252+i),displayName:'Finalist '+i});
@@ -64,13 +71,24 @@ try {
   assert.equal((await req('reveal/8001')).data.length,2);
   const html=readFileSync(new URL('./public/index.html',import.meta.url),'utf8'),script=readFileSync(new URL('./public/app.js',import.meta.url),'utf8');
   const dom=new JSDOM(html,{url:origin+'/showdown/',runScripts:'outside-only'});
-  dom.window.setInterval=()=>0;dom.window.fetch=async()=>new Response(JSON.stringify(boot));
+  dom.window.setInterval=()=>0;dom.window.fetch=async path=>new Response(JSON.stringify(path.includes('/reveal/')
+    ? [{name:'Bowl Player',mode:'straight',team:'BYU'},{name:'Bowl Player',mode:'spread',team:'BYU'}] : boot));
+  dom.window.HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
+  dom.window.HTMLDialogElement.prototype.close=function(){this.dispatchEvent(new dom.window.Event('close'));};
   dom.window.eval(script);
   for(let n=0;n<100&&!dom.window.document.querySelector('[data-reveal="8001"]');n++)await new Promise(r=>setTimeout(r,5));
   const doc=dom.window.document;
   assert.match(doc.querySelector('[data-pick="8001"][data-side="home"]').textContent,/Picked/);
   assert.ok(doc.querySelector('[data-reveal="8001"]'),'View picks remains after final grading');
   assert.match(doc.querySelector('[data-pick="8001"]').closest('article').textContent,/Your pick: BYU/);
+  assert.equal(doc.querySelector('[data-mode="spread"]'),null);assert.doesNotMatch(doc.body.textContent,/Spread Challenge|Two ways to play|Two competitions/);
+  const home=doc.querySelector('[data-pick="8001"][data-side="home"]'),away=doc.querySelector('[data-pick="8001"][data-side="away"]');
+  assert.match(home.textContent,/Record: 10-2/);assert.match(away.textContent,/Record: 11-2/);
+  assert.match(home.textContent,/Spread: \+20.5/);assert.match(away.textContent,/Spread: -20.5/);
+  doc.querySelector('[data-reveal="8001"]').click();
+  for(let n=0;n<100&&!doc.querySelector('#modal');n++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(doc.querySelectorAll('#modal .rule').length,1,'Paused Spread Challenge is hidden from pick reveals');
+  assert.doesNotMatch(doc.querySelector('#modal').textContent,/Spread Challenge/);doc.querySelector('.modal-close').click();
   assert.equal(doc.querySelector('#week').selectedOptions[0].textContent,'Bowl Season');
   doc.querySelector('#standings').click();doc.querySelector('[data-scope="week"]').click();assert.match(doc.body.textContent,/Bowl Season standings/);
   boot.me=null;boot.data.games.forEach(g=>{g.straight=null;g.spread=null;g.straightGrade=null;g.spreadGrade=null;});

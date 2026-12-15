@@ -85,7 +85,7 @@ try{
  for(let n=0;n<100&&!dom.window.document.querySelector('[data-mode]');n++)await new Promise(r=>setTimeout(r,10));
  for(let n=0;n<100&&dom.window.document.querySelectorAll('.fixture').length!==8;n++)await new Promise(r=>setTimeout(r,10));
  assert.equal(dom.window.document.querySelectorAll('.fixture').length,8);assert.equal(browserRequests,1,'One request restores session, picks and boards');
- dom.window.document.querySelector('[data-mode=spread]').click();assert.doesNotMatch(dom.window.document.body.textContent,/ATS|if only covers/);assert.match(dom.window.document.body.textContent,/Underdog \+5.5 or more wins/);
+ assert.equal(dom.window.document.querySelector('[data-mode=spread]'),null);assert.doesNotMatch(dom.window.document.body.textContent,/Spread Challenge|ATS|if only covers/);assert.match(dom.window.document.body.textContent,/Spread:/);
  dom.window.document.querySelector('#standings').click();dom.window.document.querySelector('[data-scope=week]').click();assert.match(dom.window.document.body.textContent,/Weekly standings/);
  dom.window.document.querySelector('#join').click();
  const doc=dom.window.document,nameInput=doc.querySelector('[name=name]'),emailInput=doc.querySelector('[name=email]'),passwordInput=doc.querySelector('[name=password]');

@@ -13,8 +13,8 @@ const calls = [];
 const finalEvent = id => ({id, date:'2026-11-07T20:00:00Z', season:{year:2026},
   status:{type:{completed:true,state:'post',name:'STATUS_FINAL'}},
   competitions:[{date:'2026-11-07T20:00:00Z', status:{type:{completed:true,state:'post',name:'STATUS_FINAL'}},
-    competitors:[{homeAway:'home',team:{id:'252',displayName:'BYU'},score:'28'},
-      {homeAway:'away',team:{id:'254',displayName:'Utah'},score:'21'}]}]});
+    competitors:[{homeAway:'home',team:{id:'252',displayName:'BYU'},score:'28',record:[{type:'total',summary:'10-2'}]},
+      {homeAway:'away',team:{id:'254',displayName:'Utah'},score:'21',record:[{type:'total',summary:'11-2'}]}]}]});
 const fetcher = async url => {
   calls.push(url);
   const u = new URL(url), summary = u.pathname.endsWith('/summary'), historical = u.searchParams.has('dates');
@@ -55,6 +55,10 @@ try {
   assert.equal((await read('leaderboard')).spread[0].points,9,'Finals immediately update the standings');
   await control.refresh(true);
   assert.equal((await read('leaderboard')).spread[0].points,9,'Retrying never doubles points');
+  await db.query("UPDATE showdown.games SET home_record=NULL,away_record=NULL,record_synced_at=NULL WHERE id='901'");
+  await control.refresh(true);
+  const backfilled=(await db.query("SELECT home_record,away_record FROM showdown.games WHERE id='901'")).rows[0];
+  assert.equal(backfilled.home_record,'10-2');assert.equal(backfilled.away_record,'11-2','Already-final games get their missing records backfilled');
 
   for (scenario of ['stale','incomplete-final']) {
     await control.refresh(true);

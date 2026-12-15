@@ -11,3 +11,5 @@ body.modal-open{overflow:hidden}
 @media(max-width:790px){#modal{inset:12px 0 auto;max-height:calc(100dvh - 24px)}}
 
 .event-name{margin:0 0 12px;color:#c5ed53;font-weight:800;font-size:12px;line-height:1.5}.game-bottom{flex-wrap:wrap}
+
+.team .team-record{color:#adc1d2;font-size:11px}.team .team-spread{color:#c5ed53;font-weight:750;font-size:12px}

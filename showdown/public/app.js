@@ -2,6 +2,7 @@ const root=document.querySelector('#app'),identity=document.querySelector('#iden
 const state={me:null,weeks:[],week:null,season:new Date().getFullYear(),mode:'straight',view:'picks',scope:'season',board:{straight:[],spread:[]},weekly:{straight:[],spread:[]},message:'',offset:0,busy:false};
 let renderPending=false,refreshSequence=0,pickRevision=0,refreshTimer;
 const pendingPicks=new Map();
+const showSpreadChallenge=false;
 state.session='checking';
 const modalOpen=()=>!!document.querySelector('#modal[open]');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -56,13 +57,14 @@ async function savePick(gameId,mode,team){
  }
 }
 function render(){
+ if(!showSpreadChallenge)state.mode='straight';
  if(modalOpen()){renderPending=true;return;}renderPending=false;
  identity.textContent=state.me?.name||`${state.season} SEASON`;
  logout.classList.remove('hidden');logout.disabled=state.session==='checking'||pendingPicks.size>0;logout.textContent=state.me?'Log out':state.session==='checking'?'Restoring session…':state.session==='error'?'Reconnect':'Sign in';
  const games=state.data?.games||[],active=state.mode,bowls=state.week?.startsWith('bowl-');
  const picked=games.filter(g=>g[active]).length,win=games.filter(g=>g[active+'Grade']?.result==='win').length,loss=games.filter(g=>g[active+'Grade']?.result==='loss').length,points=games.reduce((n,g)=>n+(g[active+'Grade']?.points||0),0);
- root.innerHTML=`${state.session==='ready'&&!state.me?`<div class="join-banner"><div><strong>Your Saturday. Your bragging rights.</strong><p>${bowls?'Every bowl. Every playoff round. One postseason slate.':'Eight marquee games. Two competitions. One season to prove it.'}</p></div><button class="primary" id="join">Join the competition <span aria-hidden="true">↗</span></button></div>`:''}
- <nav class="tabs" aria-label="Game modes"><button class="tab ${active==='straight'?'active':''}" data-mode="straight" aria-pressed="${active==='straight'}">Straight Up</button><button class="tab ${active==='spread'?'active':''}" data-mode="spread" aria-pressed="${active==='spread'}">Spread Challenge</button><button class="tab ${state.view==='leaderboard'?'active':''}" id="standings">Leaderboards</button></nav>
+ root.innerHTML=`${state.session==='ready'&&!state.me?`<div class="join-banner"><div><strong>Your Saturday. Your bragging rights.</strong><p>${bowls?'Every bowl. Every playoff round. Pick every winner.':'Eight marquee games. Pick the winners. Own the season.'}</p></div><button class="primary" id="join">Join the competition <span aria-hidden="true">↗</span></button></div>`:''}
+ <nav class="tabs" aria-label="Game modes"><button class="tab ${active==='straight'?'active':''}" data-mode="straight" aria-pressed="${active==='straight'}">Straight Up</button>${showSpreadChallenge?`<button class="tab ${active==='spread'?'active':''}" data-mode="spread" aria-pressed="${active==='spread'}">Spread Challenge</button>`:''}<button class="tab ${state.view==='leaderboard'?'active':''}" id="standings">Leaderboards</button></nav>
  <div class="toolbar"><div><span class="live-dot"></span> ${state.error?'Data delayed · showing saved games':'Automatic scores & results'}${state.lastSync?` <span class="sync-time">· Updated ${new Date(state.lastSync).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</span>`:''}</div><label class="sr-only" for="week">Choose slate</label><select class="weekselect" id="week">${state.weeks.map(w=>`<option value="${w.id}" ${w.id===state.week?'selected':''}>${w.label||'Week of '+weekLabel(w.id)}</option>`).join('')||'<option>No slate yet</option>'}</select></div>
  ${state.session==='checking'?'<div class="notice" role="status">Restoring your session and saved picks…</div>':state.session==='error'?'<div class="notice" role="status">Unable to confirm your session. <button class="ghost" id="retry">Reconnect</button></div>':''}
  ${state.message?`<div class="notice" role="status">${esc(state.message)}</div>`:''}
@@ -76,13 +78,14 @@ function render(){
 function gameCard(g){
  const mode=state.mode,pick=g[mode],result=g[mode+'Grade'];
  const locked=g.locked||new Date(g.start_at).getTime()<=now();
- const unavailable=mode==='spread'&&g.home_spread===null;
+ const displaySpread=g.display_home_spread??g.home_spread;
+ const unavailable=displaySpread==null;
  const saving=pendingPicks.has(g.id+':'+mode);
  const awaitingTeams=state.week?.startsWith('bowl-')&&(!/^[1-9][0-9]*$/.test(g.home_id)||!/^[1-9][0-9]*$/.test(g.away_id)||g.home==='TBD'||g.away==='TBD');
  const disabled=locked||awaitingTeams||state.session!=='ready';
- const line=side=>{if(mode==='straight')return 'To win';if(unavailable)return 'To win · bonus line pending';const v=side==='home'?g.home_spread:-g.home_spread;return 'To win · '+(v===0?'PK':v>0?'+'+v:String(v));};
+ const line=side=>{if(unavailable)return awaitingTeams?'Spread: TBD':'Spread: not posted';const v=side==='home'?Number(displaySpread):-Number(displaySpread);return 'Spread: '+(v===0?'PK':v>0?'+'+v:String(v));};
  const points=side=>{if(mode==='straight')return '';if(unavailable)return '<small>1 PT for a correct winner</small>';const v=side==='home'?g.home_spread:-g.home_spread;return `<small>${v>0?(v>=5.5?'3 PTS if they win · 1 + 2 bonus':'2 PTS if they win · 1 + 1 bonus'):'1 PT if they win'}</small>`;};
- const team=side=>`<button class="team ${pick===side?'selected':''}" data-pick="${g.id}" data-side="${side}" aria-pressed="${pick===side}" ${disabled?'disabled':''}><div class="team-name">${g[side+'_rank']?`<span class="rank">${g[side+'_rank']}</span>`:''}<b>${esc(g[side])}</b></div><span>${line(side)}${pick===side?' · ✓ Picked':''}</span>${points(side)}</button>`;
+ const team=side=>`<button class="team ${pick===side?'selected':''}" data-pick="${g.id}" data-side="${side}" aria-pressed="${pick===side}" ${disabled?'disabled':''}><div class="team-name">${g[side+'_rank']?`<span class="rank">${g[side+'_rank']}</span>`:''}<b>${esc(g[side])}</b></div><span class="team-record">${g[side]==='TBD'?'Record: TBD':g[side+'_record']?'Record: '+esc(g[side+'_record']):'Record: unavailable'}</span><span class="team-spread">${line(side)}${pick===side?' · ✓ Picked':''}</span>${points(side)}</button>`;
  const status=g.status==='live'?`LIVE · ${g.away_score??0}–${g.home_score??0}`:g.status==='final'?`FINAL · ${g.away_score}–${g.home_score}`:['canceled','postponed'].includes(g.status)?g.status.toUpperCase():locked?'LOCKED':awaitingTeams?'TEAMS TBD':'OPEN';
  return `<article class="fixture">${g.event_name?`<p class="event-name">${esc(g.event_name)}</p>`:''}<div class="fixture-top"><span>${fmt(g.start_at)}</span><span class="chip ${locked?'lock':''} ${g.status==='live'?'in-progress':''}">${esc(status)}</span></div><div class="teams">${team('away')}<span class="versus">AT</span>${team('home')}</div><div class="game-bottom"><span>${g.status==='live'?esc(g.detail):locked?(pick?'Your pick: '+esc(g[pick]):'Picks locked'):awaitingTeams?'Picks open when both teams are confirmed':saving?'Saving pick…':pick?'✓ Pick saved':state.me?'Tap a team to make your pick':'Sign in to make your picks'}</span>${result&&['win','loss','push','void'].includes(result.result)?`<span class="${result.result==='win'?'correct':result.result==='loss'?'wrong':''}">${{win:'✓ Correct',loss:'✕ Incorrect',push:'Tie',void:'Void'}[result.result]}${result.points?' · +'+result.points:''}</span>`:''}${locked?`<button class="ghost" data-reveal="${g.id}">View picks</button>`:''}</div></article>`;
 }
@@ -95,7 +98,7 @@ function wire(){
  document.querySelector('#week').onchange=async e=>{state.week=e.target.value;state.message='';await refresh();};
  document.querySelector('#retry')?.addEventListener('click',refresh);
  document.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>savePick(b.dataset.pick,state.mode,b.dataset.side));
- document.querySelectorAll('[data-reveal]').forEach(b=>b.onclick=async()=>{try{const picks=await api('/reveal/'+b.dataset.reveal);showDialog(`<h2 id="dialog-title">Game picks</h2><p class="muted">Revealed after kickoff</p>${picks.map(p=>`<div class="rule"><span>${esc(p.name)}<small class="reveal-mode">${p.mode==='straight'?'Straight Up':'Spread Challenge'}</small></span><b>${esc(p.team)}</b></div>`).join('')||'<p>No picks were submitted for this game.</p>'}`);}catch(e){state.message=e.message;render();}});
+ document.querySelectorAll('[data-reveal]').forEach(b=>b.onclick=async()=>{try{const picks=(await api('/reveal/'+b.dataset.reveal)).filter(p=>showSpreadChallenge||p.mode==='straight');showDialog(`<h2 id="dialog-title">Game picks</h2><p class="muted">Revealed after kickoff</p>${picks.map(p=>`<div class="rule"><span>${esc(p.name)}<small class="reveal-mode">${p.mode==='straight'?'Straight Up':'Spread Challenge'}</small></span><b>${esc(p.team)}</b></div>`).join('')||'<p>No picks were submitted for this game.</p>'}`);}catch(e){state.message=e.message;render();}});
 }
 function showDialog(content){
  document.querySelector('#modal')?.remove();

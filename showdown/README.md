@@ -14,6 +14,7 @@ Runs inside the existing Node service to fit the account's Railway Free resource
 - Database time enforces kickoff locks on every write. Public pick reveals are blocked until kickoff. Weekly and season standings are computed from persisted picks and final results.
 - The public preview needs no login. Saving picks needs a separate Showdown account (10–128 character password). Display names and records are public; email and password hashes are never returned by public APIs. Password reset is not currently implemented.
 - Signed-out visitors see a sign-in prompt instead of a zeroed personal record. After kickoff, View picks remains available even when the signed-in player's own pick has already been graded.
+- Each team card shows its overall record and signed spread. Visible spreads refresh before kickoff, independently of the original frozen line retained for historical bonus scoring. Missing lines and unresolved teams are labeled explicitly. Records are refreshed from ESPN and missing records for completed games are backfilled. Spread Challenge is temporarily hidden from navigation, standings and pick reveals; saved picks and historical scores remain stored.
 
 ## Refresh and costs
 
